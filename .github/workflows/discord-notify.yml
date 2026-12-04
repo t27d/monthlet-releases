@@ -1,7 +1,11 @@
-# リリース公開時に Discord #announcements へ通知する（monthlet-web #26）。
-# 前提: repo secret DISCORD_WEBHOOK_URL
-#   （Discord サーバー開設時に #announcements の webhook を発行して設定する。
-#     discord-plan.md §3-8。未設定の間は何もせず成功終了する）
+# リリース公開時に Discord の #announcements と #updates へ同じ投稿を送る
+# （monthlet-web #26・#updates は monthlet-app#2657）。
+# #announcements はすべての知らせ（リリース・note・blog・手で出す告知）、#updates はバージョンアップだけ。
+# 前提: repo secret
+#   DISCORD_WEBHOOK_URL          … #announcements の webhook
+#   DISCORD_WEBHOOK_UPDATES_URL  … #updates の webhook
+# どちらも、未設定ならそのチャンネルだけ飛ばす。片方の送信が失敗しても、もう片方には送り、
+# 最後に失敗があればジョブを失敗にする（失敗に気づけるように）。
 name: discord-release-notify
 on:
   release:
@@ -14,14 +18,11 @@ jobs:
     steps:
       - name: Post release to Discord
         env:
-          HOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          HOOK_ANNOUNCEMENTS: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          HOOK_UPDATES: ${{ secrets.DISCORD_WEBHOOK_UPDATES_URL }}
           TAG: ${{ github.event.release.tag_name }}
           URL: ${{ github.event.release.html_url }}
         run: |
-          if [ -z "$HOOK" ]; then
-            echo "DISCORD_WEBHOOK_URL 未設定のためスキップ（Discord サーバー開設後に設定）"
-            exit 0
-          fi
           # 出荷タグ（vX.Y.Z）以外は告知しない。リリース経路の検証で捨てタグを publish しても
           # 実ユーザーに通知が飛ばないようにするための門番（monthlet#899 の検証で必要になった）。
           # LP は prerelease を除外し、X 告知 Worker も vX.Y.Z 以外を弾くので、
@@ -32,5 +33,20 @@ jobs:
           fi
           payload=$(jq -n --arg t "$TAG" --arg u "$URL" \
             '{content: ("📦 monthlet **" + $t + "** released\n" + $u)}')
-          curl -fsS -H 'Content-Type: application/json' -d "$payload" "$HOOK"
-          echo "discord notified"
+          failed=0
+          post() {
+            name=$1 hook=$2
+            if [ -z "$hook" ]; then
+              echo "#$name: webhook が未設定のためスキップ"
+              return 0
+            fi
+            if curl -fsS -H 'Content-Type: application/json' -d "$payload" "$hook"; then
+              echo "#$name: notified"
+            else
+              echo "::error::#$name への送信に失敗"
+              failed=1
+            fi
+          }
+          post announcements "$HOOK_ANNOUNCEMENTS"
+          post updates "$HOOK_UPDATES"
+          exit $failed
